@@ -1,11 +1,30 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <fstream>
-#include <random>
+#include <array>
+#include <cmath>
+#include <vector>
 
 #include "BezierCurve.h"
 #include "NaturalSpline.h"
 
-TEST_CASE("bezier_spline_test.BezierSpline")
+using Catch::Approx;
+
+namespace
+{
+
+BezierPolyLine< double >
+makePolyLine()
+{
+    BezierPolyLine< double > bpoly;
+    bpoly.Append({ 0., 0. }, false);
+    bpoly.Append({ 4., 0. }, false);
+    bpoly.MakeSegmentSmooth(0);
+    return bpoly;
+}
+
+} // namespace
+
+TEST_CASE("bezier_spline.BezierSpline", "[bezier]")
 {
     BezierPolyLine< float > p;
 
@@ -14,210 +33,140 @@ TEST_CASE("bezier_spline_test.BezierSpline")
     p.Insert(1, { 150, 100 }, false);
     p.Insert(1, { 100, 60 }, false);
     p.Insert(1, { 50, 100 }, false);
-    for (std::size_t k = 0; k < p.GetNumNodes() - 1; ++k)
-        p.MakeNodeSmooth(k); // p.MakeStraight(k);
-    // p.Dump();
 
-    /*
-    ConstraintSet<2,double> CS {
-            { {{1,2}} , 3 },
-            { {{3,4}} , 1 }
-    };
-    printf("%g\n", CS(0,1));
-    return 0;
-    */
+    REQUIRE(p.GetNumNodes() == 5);
+    REQUIRE(p.GetNumSegments() == 4);
 
-    // p.MoveLeftCtrlTo(2,60,50);
-    // p.MoveRightCtrlTo(2,140,50);
-    // p.MakeSmooth(0);
-    // p.MakeSmooth(1);
-    /*p.MakeSmooth(2);
-    p.MakeSmooth(3);
-    p.MakeSmooth(4);
-    p.MakeStraight(0);*/
+    for (std::size_t k = 0; k + 1 < p.GetNumNodes(); ++k)
+        p.MakeNodeSmooth(k);
+
+    for (std::size_t k = 1; k + 1 < p.GetNumNodes(); ++k)
+        CHECK(p.IsSmoothNode(k));
 
     BezierCurve< float > S(p);
-    printf("number of segments: %u\n", S.GetNumSegments());
-    float t_min = S.ProjectOn(std::array< float, 2 >{ { 100.0f, 40.0f } });
-    auto p_prj = S.Eval(t_min);
-    printf("t_min = %g => (%g,%g)\n", t_min, p_prj[0], p_prj[1]);
-    // return;
+    REQUIRE(S.GetNumSegments() == 4);
+    CHECK(S.GetMinParam() == Approx(0.0f));
+    CHECK(S.GetMaxParam() == Approx(4.0f));
 
-    for (float t : Lerp< float >(S.GetMinParam(), S.GetMaxParam(), 100))
+    auto first = S.Eval(S.GetMinParam());
+    auto last = S.Eval(S.GetMaxParam());
+    CHECK(first[0] == Approx(p.Get(0)[0]));
+    CHECK(first[1] == Approx(p.Get(0)[1]));
+    CHECK(last[0] == Approx(p.Get(p.GetNumNodes() - 1)[0]));
+    CHECK(last[1] == Approx(p.Get(p.GetNumNodes() - 1)[1]));
+
+    float t = S.ProjectOn(std::array< float, 2 >{ { 100.0f, 40.0f } });
+    CHECK(t >= S.GetMinParam());
+    CHECK(t <= S.GetMaxParam());
+    auto projected = S.Eval(t);
+    CHECK(std::isfinite(projected[0]));
+    CHECK(std::isfinite(projected[1]));
+}
+
+TEST_CASE("bezier_spline.Copy", "[bezier]")
+{
+    BezierPolyLine< double > bpoly = makePolyLine();
+    BezierCurve< double > original(bpoly);
+
+    REQUIRE(original.GetNumSegments() > 0);
+
+    BezierCurve< double > copy(original);
+    BezierCurve< double > assigned;
+    assigned = original;
+
+    for (double t :
+         Lerp< double >(original.GetMinParam(), original.GetMaxParam(), 9))
     {
-        std::array< float, 2 > v = S.Eval(t);
-        for (float s : v)
-            printf(" %g", s);
-        printf("\n");
+        auto expected = original.Eval(t);
+        auto copied = copy.Eval(t);
+        auto assigned_value = assigned.Eval(t);
+
+        CHECK(copied[0] == Approx(expected[0]));
+        CHECK(copied[1] == Approx(expected[1]));
+        CHECK(assigned_value[0] == Approx(expected[0]));
+        CHECK(assigned_value[1] == Approx(expected[1]));
     }
 }
 
-TEST_CASE("bezier_spline.Copy")
+TEST_CASE("bezier_spline_test.Conversion", "[bezier]")
 {
-    // TODO
-}
-
-TEST_CASE("bezier_spline_test.Conversion")
-{
-    // Spline
     double X[] = { 0, 1, 2, 3, 4 };
     double Y[] = { -10, 5, 3, -1, 5 };
-    NaturalSpline< double > spline =
-      NaturalSpline< double >::Interpolate(X, Y, 5, 3);
+    auto spline = NaturalSpline< double >::Interpolate(X, Y, 5, 3);
 
-    // Konvertierung des Spline in eine Poly-Line
     BezierPolyLine< double > bpoly(spline);
-    bpoly.Dump();
-
-    // Konvertierung der Poly-Line in eine Bèzier-Kurve
     BezierCurve< double > bcurve(bpoly);
 
-    printf(
-      "parameter interval t = [%g,%g]\n",
-      bcurve.GetMinParam(),
-      bcurve.GetMaxParam());
+    REQUIRE(bcurve.GetNumSegments() == 4);
+    CHECK(bcurve.GetMinParam() == Approx(0.));
+    CHECK(bcurve.GetMaxParam() == Approx(4.));
 
-    // y-Komponente der Bèzier-Kurve in einen
-    // const Curve<double>& spline_y = bcurve[1];
-
-    std::ofstream ofs("bezier.csv");
-    for (double t :
-         Lerp< double >(bcurve.GetMinParam(), bcurve.GetMaxParam(), 100))
+    for (double t : Lerp< double >(0., 4., 41))
     {
-        std::array< double, 2 > p = bcurve.Eval(t);
-        double y = spline.Eval(t);
-        ofs << p[0] << ' ' << p[1] << ' ' << y << std::endl;
-        CHECK(std::abs(p[1] - y) < 1e-6);
+        auto p = bcurve.Eval(t);
+        CHECK(p[0] == Approx(t).margin(1e-9));
+        CHECK(p[1] == Approx(spline.Eval(t)).margin(1e-9));
     }
-
-    printf("reconstructed poly line (y(x))\n");
-    BezierPolyLine< double > bpoly2(bcurve[1]);
-    bpoly2.Dump();
-
-    printf("reconstructed poly line (x(t),y(t))\n");
-    BezierPolyLine< double > bpoly3(bcurve);
-    bpoly3.Dump();
 }
 
-TEST_CASE("bezier_spline_test.Conversion2")
+TEST_CASE("bezier_spline_test.Conversion2", "[bezier]")
 {
-    /*
-    BezierPolyLine<double> bpoly;
-
-    bpoly.Append(100,30,true);
-    bpoly.Append(150,-10,true);
-
-    bpoly.MoveRightCtrlTo(0,120,30);
-    bpoly.MoveLeftCtrlTo(1,130,-10);
-
-    BezierCurve<double> bspl(bpoly);
-
-    std::ofstream ofs("conv2.csv");
-    for (double t : Lerp<double>(bspl.GetMinParam(),bspl.GetMaxParam(),100))
-    {
-            auto p = bspl.Eval(t);
-            ofs << p[0] << ' ' << p[1] << std::endl;
-    }
-
-    Curve<double>& crv_x = bspl[0];
-    Curve<double>& crv_y = bspl[1];
-
-    for (std::size_t s=0; s<crv_x.GetNumSegments(); ++s)
-    {
-            printf("s=%zi: X: c0=%g, c1=%g, c2=%g, c3=%g\n",
-                    s, crv_x.GetCoeff(s,0), crv_x.GetCoeff(s,1),
-    crv_x.GetCoeff(s,2), crv_x.GetCoeff(s,3)); printf("s=%zi: Y: c0=%g, c1=%g,
-    c2=%g, c3=%g\n", s, crv_y.GetCoeff(s,0), crv_y.GetCoeff(s,1),
-    crv_y.GetCoeff(s,2), crv_y.GetCoeff(s,3));
-    }
-    */
-#if 1
-    // Spline
     double X[] = { -10, 5, 13, 47, 50 };
-    // double X[] = { 0, 1, 2, 3 };
     double Y[] = { -10, -50, 13, -60, 0 };
-    NaturalSpline< double > spline =
-      NaturalSpline< double >::Interpolate(X, Y, 5, 3);
+    auto spline = NaturalSpline< double >::Interpolate(X, Y, 5, 3);
 
-    // Konvertierung des Spline in eine Poly-Line
     BezierPolyLine< double > bpoly(spline);
-    bpoly.Dump();
-
-    std::ofstream ofs("bezier2.csv");
-    // std::ofstream ofss("bezier3.csv");
     BezierCurve< double > bezier(bpoly);
+
+    REQUIRE(bezier.GetNumSegments() == 4);
+
+    auto first = bezier.Eval(bezier.GetMinParam());
+    auto last = bezier.Eval(bezier.GetMaxParam());
+    CHECK(first[0] == Approx(X[0]).margin(1e-9));
+    CHECK(first[1] == Approx(Y[0]).margin(1e-9));
+    CHECK(last[0] == Approx(X[4]).margin(1e-9));
+    CHECK(last[1] == Approx(Y[4]).margin(1e-9));
+
     for (double t :
-         Lerp< double >(bezier.GetMinParam(), bezier.GetMaxParam(), 100))
+         Lerp< double >(bezier.GetMinParam(), bezier.GetMaxParam(), 41))
     {
         auto p = bezier.Eval(t);
-        ofs << p[0] << ' ' << p[1] << std::endl;
-        // ofss << t << ' ' << spline(60*t) << std::endl;
-        // printf("%g %g\n",p[0],p[1]);
+        CHECK(p[1] == Approx(spline.Eval(p[0])).margin(1e-8));
     }
-#endif
 }
 
-TEST_CASE("bezier_spline_test.Subdivision")
+TEST_CASE("bezier_spline_test.Subdivision", "[bezier]")
 {
-    // Spline
     double X[] = { 0, 1, 2, 3, 4 };
     double Y[] = { -10, 5, 3, -1, 5 };
-    NaturalSpline< double > spline =
-      NaturalSpline< double >::Interpolate(X, Y, 5, 3);
+    auto spline = NaturalSpline< double >::Interpolate(X, Y, 5, 3);
 
-    // Konvertierung des Spline in eine Poly-Line
     BezierPolyLine< double > bpoly(spline);
-    bpoly.Dump();
-
-    // Konvertierung der Poly-Line in eine Bèzier-Kurve
     BezierCurve< double > bcurve(bpoly);
 
-    printf(
-      "parameter interval t = [%g,%g]\n",
-      bcurve.GetMinParam(),
-      bcurve.GetMaxParam());
+    REQUIRE(bpoly.GetNumNodes() == 5);
 
-    bpoly.Subdivide(0, 0.7);
-    BezierCurve< double > bcurve_subdiv(bpoly);
+    CHECK_FALSE(bpoly.Subdivide(0, 0.0));
+    CHECK_FALSE(bpoly.Subdivide(0, 1.0));
+    CHECK_FALSE(bpoly.Subdivide(99, 0.5));
 
-    printf(
-      "parameter interval t = [%g,%g]\n",
-      bcurve_subdiv.GetMinParam(),
-      bcurve_subdiv.GetMaxParam());
+    REQUIRE(bpoly.Subdivide(0, 0.7));
+    CHECK(bpoly.GetNumNodes() == 6);
 
-    bpoly.Dump();
+    BezierCurve< double > subdivided(bpoly);
+    REQUIRE(subdivided.GetNumSegments() == 5);
 
-    std::ofstream ofs("subdiv.csv");
-    LinearMap< double > mp_bcurve(
-      0, 99, bcurve.GetMinParam(), bcurve.GetMaxParam());
-    LinearMap< double > mp_bcurve_subdiv(
-      0, 99, bcurve_subdiv.GetMinParam(), bcurve_subdiv.GetMaxParam());
-    for (int ti = 0; ti < 100; ++ti)
+    for (double t :
+         Lerp< double >(bcurve.GetMinParam(), bcurve.GetMaxParam(), 21))
     {
-        std::array< double, 2 > p = bcurve.Eval(mp_bcurve(ti));
-        std::array< double, 2 > q = bcurve_subdiv.Eval(mp_bcurve_subdiv(ti));
-
-        double t_prj = bcurve_subdiv.ProjectOn(p);
-        // printf("t_prj=%g vs. %g, d=%g\n",
-        //	t_prj, mp_bcurve_subdiv(ti),
-        // std::abs(t_prj-mp_bcurve_subdiv(ti)));
-        // EXPECT_LT(std::abs(p[1]-y),1e-6);
-
-        std::array< double, 2 > r = bcurve_subdiv.Eval(t_prj);
-
-        ofs << p[0] << ' ' << p[1] << ' ' << q[0] << ' ' << q[1] << ' ' << r[0]
-            << ' ' << r[1] << std::endl;
-    }
-    ofs.close();
-
-    std::ofstream nfs("nodes.csv");
-    for (std::size_t k = 0; k < bpoly.GetNumNodes(); ++k)
-    {
-        nfs << bpoly.Get(k)[0] << ' ' << bpoly.Get(k)[1] << std::endl;
+        auto p = bcurve.Eval(t);
+        double t_proj = subdivided.ProjectOn(p);
+        auto q = subdivided.Eval(t_proj);
+        CHECK(std::hypot(q[0] - p[0], q[1] - p[1]) < 1e-6);
     }
 }
 
-TEST_CASE("bezier_spline_test.MoveSegment")
+TEST_CASE("bezier_spline_test.MoveSegment", "[bezier]")
 {
     BezierPolyLine< double > bpoly;
 
@@ -226,35 +175,33 @@ TEST_CASE("bezier_spline_test.MoveSegment")
     bpoly.MoveRightCtrlTo(0, { 20, 155 });
     bpoly.MoveLeftCtrlTo(1, { 193, 85 });
 
-    bpoly.Dump();
     bpoly.MoveSegmentTo(0.8, { 150, 120 });
-    bpoly.Dump();
 
     BezierCurve< double > bcurve(bpoly);
-    Vector< double, 2 > v = bcurve.Eval(0.8);
+    auto v = bcurve.Eval(0.8);
 
-    printf("(%g,%g)\n", v[0], v[1]);
+    CHECK(v[0] == Approx(150.).margin(1e-9));
+    CHECK(v[1] == Approx(120.).margin(1e-9));
 }
 
-TEST_CASE("bezier_spline_test.Render")
+TEST_CASE("bezier_spline_test.Render", "[bezier]")
 {
-    // Spline
     double X[] = { 0, 1, 2, 3, 4 };
     double Y[] = { -10, 5, 3, -1, 5 };
-    NaturalSpline< double > spline =
-      NaturalSpline< double >::Interpolate(X, Y, 5, 3);
+    auto spline = NaturalSpline< double >::Interpolate(X, Y, 5, 3);
 
-    // Konvertierung des Spline in eine Poly-Line
     BezierPolyLine< double > bpoly(spline);
-
     std::vector< Vector< double, 2 > > path = bpoly.ToPath(0.01);
 
-    std::ofstream ofs("rendering.csv");
-    for (Vector< double, 2 >& v : path)
+    REQUIRE(path.size() >= 2);
+    CHECK(path.front() == bpoly.Get(0));
+    CHECK(path.back() == bpoly.Get(bpoly.GetNumSegments()));
+
+    for (const auto& point : path)
     {
-        ofs << v[0] << ' ' << v[1] << std::endl;
+        CHECK(std::isfinite(point[0]));
+        CHECK(std::isfinite(point[1]));
     }
-    ofs.close();
 }
 
 // vim: fenc=utf-8 et:
