@@ -532,46 +532,30 @@ BezierPolyLine< T >::MoveSegmentTo(T t, const Vector< T, 2 >& xy)
     std::size_t k = (std::size_t)t;
     t -= T(k);
 
-    // Compute u (ratio between start- and end-node of segment s)
+    if (k >= GetNumSegments() || t <= T(0) || t >= T(1))
+        return;
+
     T t2 = t * t;
     T t3 = t2 * t;
     T it = T(1) - t;
     T it2 = it * it;
     T it3 = it2 * it;
-    T u = it3 / (t3 + it3);
-
-    // LOG_INFO(L"k=%zi t=%g, u=%g x=%g y=%g", k, t, u, xy[0], xy[1]);
 
     const Vector< T, 2 >& P0 = nodes_[3 * k];
     Vector< T, 2 >& P1 = nodes_[3 * k + 1];
     Vector< T, 2 >& P2 = nodes_[3 * (k + 1) - 1];
     const Vector< T, 2 >& P3 = nodes_[3 * (k + 1)];
 
-    // Compute C, the point at ratio u between start- and end-node
-    Vector< T, 2 > C = P0 * u + P3 * (T(1) - u);
-
-    // Compute B, the point on the curve associated with t
+    // Point on the segment at parameter t.
     Vector< T, 2 > B =
       P0 * it3 + P1 * (T(3) * t * it2) + P2 * (T(3) * t2 * it) + P3 * t3;
 
-    // LOG_WARN(L"B: %g %g", B[0],B[1]);
-
-    // Compute A, the point on the "hat" of B
-    T v = std::abs((t3 + it3 - T(1)) / (t3 + it3));
-    Vector< T, 2 > A = B + (B - C) / v;
-
-    // Destination point
-    Vector< T, 2 > Bnew(xy);
-    // Corresponding A
-    Vector< T, 2 > Anew = Bnew + (B - C) / v;
-
-    // Compute new control points P1, P2
-    Vector< T, 2 > e1 = (P0 * it + P1 * t) * it + (P1 * it + P2 * t) * t;
-    Vector< T, 2 > e2 = (P1 * it + P2 * t) * it + (P2 * it + P3 * t) * t;
-    Vector< T, 2 > v1 = Anew + (e1 - Anew) / t;
-    Vector< T, 2 > v2 = Anew + (e2 - Anew) / it;
-    P1 = v1 + (v1 - P0) / t;
-    P2 = v2 + (v2 - P3) / it;
+    // B(t) depends on both middle control points with total weight
+    // 3 t (1-t). Shifting both by (xy - B) / (3 t (1-t)) moves the
+    // curve point exactly to xy while keeping P0 and P3 fixed.
+    Vector< T, 2 > delta = (xy - B) / (T(3) * t * it);
+    P1 += delta;
+    P2 += delta;
 }
 
 template< typename T >
