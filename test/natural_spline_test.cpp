@@ -1,87 +1,165 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <fstream>
-#include <random>
+#include <cmath>
+#include <memory>
+#include <tuple>
 
+#include "Integration.h"
 #include "NaturalSpline.h"
 
-TEST_CASE("natural_spline_test.NaturalSpline")
+using Catch::Approx;
+
+namespace
 {
-    std::random_device rd;
-    std::mt19937_64 PRNG(rd());
-    std::uniform_real_distribution< double > randu(0., 1.);
-    std::normal_distribution< double > randn(0., 1.);
 
-    int N = 100;
-    std::unique_ptr< double[] > x = std::make_unique< double[] >(N);
-    std::unique_ptr< double[] > y = std::make_unique< double[] >(N);
+constexpr double pi = 3.14159265358979323846;
 
-    std::ofstream samples("samples.csv");
-    int k = 0;
-    double shift = randn(PRNG);
-    double shift2 = randn(PRNG);
-    for (double t : Lerp< double >(0., 2 * 3.14159265, N))
+double
+groundTruth(double x)
+{
+    return std::cos(2. * x + 0.3) + std::sin(x - 0.2);
+}
+
+// Deterministic, smooth pseudo-noise (avoids platform-dependent <random>
+// distributions in the test data).
+double
+pseudoNoise(double x)
+{
+    return 0.05 * std::sin(17. * x) + 0.02 * std::cos(31. * x);
+}
+
+} // namespace
+
+TEST_CASE("NaturalSpline.Interpolate reproduces its samples", "[spline]")
+{
+    constexpr int N = 20;
+    double x[N];
+    double y[N];
+
+    for (int k = 0; k < N; ++k)
     {
-        x[k] = t;
-        y[k] = std::cos(2. * x[k] + shift) + std::sin(x[k] - shift2) +
-               0.1 * randn(PRNG);
-
-        samples << x[k] << ' ' << y[k] << std::endl;
-        k++;
+        x[k] = 2. * pi * double(k) / double(N - 1);
+        y[k] = groundTruth(x[k]);
     }
-    samples.close();
 
-    auto spline = NaturalSpline< double >::CrossValidatedFit(
-      x.get(), y.get(), N, 1, 3, false, 20);
+    auto spline = NaturalSpline< double >::Interpolate(x, y, N, 3);
+    REQUIRE(bool(spline));
+    REQUIRE(spline.GetNumSegments() == N - 1);
 
-    fprintf(
-      stderr, "obtained a spline with %i segments\n", spline.GetNumSegments());
-    spline.Dump();
+    for (int k = 0; k < N; ++k)
+        CHECK(spline(x[k]) == Approx(y[k]).margin(1e-9));
 
-    for (int s = 1; s < spline.GetNumSegments(); ++s)
+    // A natural cubic spline is C0, C1 and C2 continuous.
+    for (unsigned int s = 1; s < spline.GetNumSegments(); ++s)
     {
-        printf("test segment %i for C0,C1 ...\n", s);
+        CHECK(spline.IsContinuous(s, 0, 1e-8));
+        CHECK(spline.IsContinuous(s, 1, 1e-8));
+        CHECK(spline.IsContinuous(s, 2, 1e-8));
+    }
+}
+
+TEST_CASE("NaturalSpline.Interpolate clamps the polynomial degree", "[spline]")
+{
+    SECTION("two samples produce a linear spline")
+    {
+        double x[] = { 0., 2. };
+        double y[] = { 1., 5. };
+
+        auto spline = NaturalSpline< double >::Interpolate(x, y, 2, 3);
+        REQUIRE(bool(spline));
+        REQUIRE(spline.GetNumSegments() == 1);
+        CHECK(spline.GetDegree(0) == 1);
+
+        CHECK(spline(0.) == Approx(1.).margin(1e-12));
+        CHECK(spline(1.) == Approx(3.).margin(1e-12));
+        CHECK(spline(2.) == Approx(5.).margin(1e-12));
+    }
+
+    SECTION("three samples produce a quadratic spline")
+    {
+        double x[] = { 0., 1., 2. };
+        double y[] = { 0., 1., 4. };
+
+        auto spline = NaturalSpline< double >::Interpolate(x, y, 3, 3);
+        REQUIRE(bool(spline));
+        REQUIRE(spline.GetNumSegments() == 2);
+        CHECK(spline.GetDegree(0) == 2);
+
+        for (int k = 0; k < 3; ++k)
+            CHECK(spline(x[k]) == Approx(y[k]).margin(1e-12));
+    }
+}
+
+TEST_CASE("NaturalSpline differentiates and integrates exactly", "[spline]")
+{
+    // y(x) = x is reproduced exactly by a linear spline.
+    double x[] = { 0., 1., 2., 3. };
+    double y[] = { 0., 1., 2., 3. };
+
+    auto spline = NaturalSpline< double >::Interpolate(x, y, 4, 1);
+    REQUIRE(bool(spline));
+    REQUIRE(spline.GetNumSegments() == 3);
+
+    auto derivative = spline.Diff(1);
+    for (double t : Lerp< double >(0., 3., 13))
+    {
+        CHECK(derivative(t) == Approx(1.).margin(1e-12));
+        CHECK(spline(t, 1) == Approx(1.).margin(1e-12));
+    }
+
+    // integral of x over [0, 3] is 4.5
+    CHECK(spline.Integrate(0., 3.) == Approx(4.5).margin(1e-12));
+
+    // length of the line y = x over [0, 3] is 3*sqrt(2)
+    CHECK(
+      spline.Length(0., 3., 1e-10) == Approx(3. * std::sqrt(2.)).epsilon(1e-9));
+
+    // the analytic and numerical integrals agree
+    auto [integral, error, evaluations] =
+      Integrate< double >([&](double t) { return spline(t); }, 0., 3., 1e-10);
+    CHECK(integral == Approx(spline.Integrate(0., 3.)).margin(1e-8));
+    CHECK(error >= 0.);
+    CHECK(evaluations > 0);
+}
+
+TEST_CASE("NaturalSpline.CrossValidatedFit is deterministic", "[spline][fit]")
+{
+    constexpr int N = 100;
+    double x[N];
+    double y[N];
+
+    for (int k = 0; k < N; ++k)
+    {
+        x[k] = 2. * pi * double(k) / double(N - 1);
+        y[k] = groundTruth(x[k]) + pseudoNoise(x[k]);
+    }
+
+    auto spline =
+      NaturalSpline< double >::CrossValidatedFit(x, y, N, 1, 3, false, 20);
+
+    REQUIRE(bool(spline));
+    CHECK(spline.GetNumSegments() >= 1);
+    CHECK(spline.GetNumSegments() <= 20);
+
+    // C0 and C1 continuity for the requested continuity level.
+    for (unsigned int s = 1; s < spline.GetNumSegments(); ++s)
+    {
         CHECK(spline.IsContinuous(s, 0, 1e-6));
+        CHECK(spline.IsContinuous(s, 1, 1e-6));
     }
-    CHECK(bool(spline));
 
-    double l = spline.Length(
-      spline.GetAbscissa(0), spline.GetAbscissa(spline.GetNumSegments()), 1e-6);
-    fprintf(stderr, "length = %.16f\n", l);
-
-    std::ofstream values("values.csv");
-    for (double x : Lerp< double >(0., 2 * 3.14159265, 200))
+    double mse = 0.;
+    int count = 0;
+    for (double t : Lerp< double >(x[0], x[N - 1], 200))
     {
-        values << x << ' ' << spline(x) << std::endl;
+        double e = spline(t) - groundTruth(t);
+        mse += e * e;
+        ++count;
     }
-    values.close();
+    mse /= double(count);
 
-    fprintf(
-      stderr,
-      "S=dlmread('samples.csv'); P=dlmread('values.csv'); "
-      "clf; plot(S(:,1),S(:,2),'r.'); hold on; plot(P(:,1),P(:,2),'b-');\n");
-
-    // std::function< double(double) > f =
-    // std::bind(&XXX<double>::Eval,XXX<double>(3),std::placeholders::_1); auto
-    // g =
-    // std::bind(&NaturalSpline<double>::GetAbscissa,spline,std::placeholders::_1);
-    // fprintf(stderr,"f=%f g=%f\n", f(10.),g(1));
-
-    double appInt, appErr;
-    int nEvals;
-
-    std::tie(appInt, appErr, nEvals) = ::Integrate(
-      [&](double x) -> double { return spline(x); },
-      spline.GetAbscissa(0),
-      spline.GetAbscissa(spline.GetNumSegments()),
-      1e-9);
-
-    printf(
-      "integral: %.16f (exakt: %.16f) error: %g, #evals: %i\n",
-      appInt,
-      spline.Integrate(
-        spline.GetAbscissa(0), spline.GetAbscissa(spline.GetNumSegments())),
-      appErr,
-      nEvals);
+    CAPTURE(mse);
+    CHECK(mse < 0.01);
 }
 
 // vim: fenc=utf-8 et:
