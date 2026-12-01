@@ -48,18 +48,19 @@ public:
 template< typename T >
 BezierCurve< T >::BezierCurve(const BezierCurve< T >& cpy)
 {
-    t_ = std::make_unique< T[] >(cpy.GetNumSegments());
-    for (unsigned int s = 0; s < cpy.GetNumSegments(); ++s)
+    const unsigned int n = cpy.GetNumSegments();
+    t_ = std::make_unique< T[] >(n + 1);
+    for (unsigned int s = 0; s <= n; ++s)
         t_[s] = cpy.t_[s];
 
     for (unsigned int d = 0; d < GetDim(); ++d)
     {
-        C_[d].reset(new T[cpy.GetNumSegments()][4]);
-        for (unsigned int s = 0; s < cpy.GetNumSegments(); ++s)
+        C_[d].reset(new T[n][4]);
+        for (unsigned int s = 0; s < n; ++s)
             for (unsigned int i = 0; i < 4; ++i)
                 C_[d][s][i] = cpy.C_[d][s][i];
         ParametricCurve< T, 2 >::operator[](d) =
-          Curve< T >(cpy.GetNumSegments(), t_.get(), C_[d].get());
+          Curve< T >(n, t_.get(), C_[d].get());
     }
 }
 
