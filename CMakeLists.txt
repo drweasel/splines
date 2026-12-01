@@ -11,6 +11,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 option(ENABLE_ASAN "Enable address sanitizer" ON)
+option(BUILD_GUI "Build the interactive BezierPolyLine GUI" OFF)
 
 if (ENABLE_ASAN)
   add_compile_options(-fsanitize=address)
@@ -66,4 +67,8 @@ add_custom_target(__prebuild__ ALL
 
 enable_testing()
 add_subdirectory(test)
+
+if (BUILD_GUI)
+  add_subdirectory(gui)
+endif ()
 
