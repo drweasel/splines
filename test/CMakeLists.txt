@@ -1,7 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
 
-include_directories(${CMAKE_SOURCE_DIR})
-
 add_executable(unit_tests
   natural_spline_test.cpp
   bezier_spline_test.cpp
@@ -9,5 +7,8 @@ add_executable(unit_tests
   zeros_test.cpp
   )
 
-target_link_libraries(unit_tests ${GTEST_LIBRARIES} ${GTEST_MAIN_LIBRARIES})
+target_link_libraries(unit_tests PRIVATE Splines Catch2::Catch2 Catch2WithMain)
+
+include(Catch)
+catch_discover_tests(unit_tests)
 
