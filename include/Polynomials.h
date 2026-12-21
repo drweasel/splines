@@ -9,7 +9,9 @@
  * file, You can obtain one at <http://mozilla.org/MPL/2.0/>.
  */
 #include "QR.h"
+#include <algorithm>
 #include <complex>
+#include <concepts>
 #include <limits>
 
 constexpr long double
@@ -28,27 +30,92 @@ operator""_pi(const long double m)
 
 /**
  * constexpr Halley iteration for approximating the function a^(1/order)
- * up to machine precision
+ * up to machine precision.
+ *
+ * Defined for every input: 0 and +-inf map to themselves, NaN to NaN, and a
+ * negative a gives the real (negative) root for odd orders and NaN for even
+ * ones. The argument is scaled by powers of two into [1, 2^order) first, so
+ * a^order can neither overflow nor underflow inside the iteration, and the
+ * iteration count is bounded.
  */
 template< unsigned int order, typename T >
+  requires std::floating_point< T >
 constexpr T
 sroot(const T a)
 {
-    T xj = a;
-    for (auto j = 0;; ++j)
+    static_assert(order >= 1, "sroot<0> is undefined");
+    if constexpr (order == 1)
+        return a;
+    else
     {
-        (void)j;
+        if (a != a || a == T(0) || a == std::numeric_limits< T >::infinity())
+            return a; // NaN, +-0 and +inf
+        if (a < T(0))
+        {
+            if constexpr (order % 2 == 1)
+                return -sroot< order >(-a);
+            else
+                return std::numeric_limits< T >::quiet_NaN();
+        }
 
-        // general Halley step for f(x) = x^k-a =(!) 0 => x = a^(1/k)
-        T xj_k = xj;
-        for (unsigned int l = 0; l < order - 1; ++l)
-            xj_k *= xj;
+        // a = y * scale^order, y in [1, 2^order), with scale a power of two:
+        // coarse steps of 2^s, then single steps, all exact in binary
+        constexpr int s_coarse = std::max(
+          1, std::numeric_limits< T >::max_exponent / int(2 * order));
+        T b_coarse(1), b_coarse_k(1), two_k(1);
+        for (int l = 0; l < s_coarse; ++l)
+            b_coarse *= T(2);
+        for (unsigned int l = 0; l < order; ++l)
+        {
+            b_coarse_k *= b_coarse;
+            two_k *= T(2);
+        }
+        T y = a, scale(1);
+        while (y >= b_coarse_k)
+        {
+            y /= b_coarse_k;
+            scale *= b_coarse;
+        }
+        while (y < T(1))
+        {
+            y *= b_coarse_k;
+            scale /= b_coarse;
+        }
+        while (y >= two_k)
+        {
+            y /= two_k;
+            scale *= T(2);
+        }
 
-        T xj_n = T(order) * a * xj / (xj_k + T(order - 1) * a);
-        if (xj_n == xj)
-            return xj_n;
-        xj = xj_n;
+        // Halley for f(x) = x^k - y, root in [1, 2): converges cubically from
+        // the linear guess; the cap only guards a last-bit 2-cycle
+        T xj = T(1) + (y - T(1)) / (two_k - T(1));
+        for (int j = 0; j < 32; ++j)
+        {
+            T xj_k = xj;
+            for (unsigned int l = 0; l < order - 1; ++l)
+                xj_k *= xj;
+            const T xj_n = xj * (T(order - 1) * xj_k + T(order + 1) * y) /
+                           (T(order + 1) * xj_k + T(order - 1) * y);
+            if (xj_n == xj)
+                break;
+            xj = xj_n;
+        }
+        return scale * xj;
     }
+}
+
+/**
+ * a^(1/order) for a complex a: for a real a (imaginary part 0) the real root
+ * as above where one exists (a >= 0, or an odd order), else the principal root
+ */
+template< unsigned int order, typename T >
+std::complex< T >
+sroot(const std::complex< T >& a)
+{
+    if (a.imag() == T(0) && (a.real() >= T(0) || order % 2 == 1))
+        return { sroot< order >(a.real()), T(0) };
+    return std::polar(sroot< order >(std::abs(a)), std::arg(a) / T(order));
 }
 
 /** a.x+b */
@@ -67,7 +134,13 @@ LinearRoots(
     return true;
 }
 
-/** a.x*x + b*x + c */
+/**
+ * a.x*x + b*x + c
+ *
+ * The numerically stable form: xt = -(b + sign(b) sqrt(b^2-4ac)) / 2 has no
+ * cancellation, the roots are xt/a and c/xt. With complex coefficients the
+ * sign is chosen so that b and the root of the discriminant point the same way.
+ */
 inline bool
 QuadraticRoots(
   std::complex< double > const coeff[3], // 3
@@ -80,86 +153,89 @@ QuadraticRoots(
     if (std::abs(a) < eps)
         return false;
 
-    if (std::abs(c) < eps)
-    {
-        roots[0] = 0.;
-        roots[1] = -b / a;
-        return true;
-    }
-
     std::complex< double > D = std::sqrt(b * b - 4. * a * c);
-    if (b.real() < eps)
+    if ((std::conj(b) * D).real() < 0.)
         D = -D;
 
-    std::complex< double > xt = -.5 * (b + D);
+    const std::complex< double > xt = -.5 * (b + D);
+    if (xt == 0.) // b == 0 and c == 0: a double root at 0
+    {
+        roots[0] = roots[1] = 0.;
+        return true;
+    }
     roots[0] = xt / a;
     roots[1] = c / xt;
     return true;
 }
 
+/**
+ * a.x^3 + b.x^2 + c.x + d, by Nickalls's method (R. W. D. Nickalls, A New
+ * Approach to solving the cubic: Cardan's solution revealed, The Mathematical
+ * Gazette 77(480), 354-359, 1993). The coefficients are taken as real: the
+ * imaginary parts are ignored.
+ *
+ * With xN = -b/(3a), yN = f(xN), delta^2 = (b^2 - 3ac)/(9a^2), h = 2a.delta^3,
+ * the sign of yN^2 - h^2 tells one real root, three distinct ones or a
+ * repeated one; the test is relative to yN^2 + h^2, so it does not depend on
+ * the scale of the coefficients.
+ */
 inline bool
 CubicRoots(
   std::complex< double > const coeff[4], // 4
   std::complex< double > roots[3])
 {
-    constexpr auto eps = 10. * macheps< double >();
     constexpr auto TWOTHIRDS_PI = static_cast< double >(2._pi_l / 3.);
-    std::complex< double > a(coeff[0]), b(coeff[1]);
-    std::complex< double > c(coeff[2]), d(coeff[3]);
-    std::complex< double > j(0., 1.);
+    const double a = coeff[0].real(), b = coeff[1].real();
+    const double c = coeff[2].real(), d = coeff[3].real();
 
     if (std::abs(a) < macheps< double >())
         return false;
 
-    if (std::abs(d) < eps)
+    if (d == 0.)
     {
         roots[0] = 0;
         return QuadraticRoots(coeff, &(roots[1]));
     }
 
-    std::complex< double > xN(-b / (3. * a));
-    std::complex< double > yN(d + xN * (c + xN * (b + a * xN)));
+    const double xN = -b / (3. * a);
+    const double yN = d + xN * (c + xN * (b + a * xN));
+    const double two_a = 2. * a;
+    const double delta_sq = (b * b - 3. * a * c) / (9. * a * a);
+    const double h_sq = two_a * two_a * delta_sq * delta_sq * delta_sq;
+    const double dis = yN * yN - h_sq;
+    const double tol = 64. * macheps< double >() * (yN * yN + std::abs(h_sq));
 
-    std::complex< double > two_a(2. * a);
-    std::complex< double > delta_sq((b * b - 3. * a * c) / (9. * a * a));
-    std::complex< double > h_sq(two_a * two_a * delta_sq * delta_sq * delta_sq);
-    std::complex< double > dis = yN * yN - h_sq;
-
-    if (dis.real() >= eps)
+    if (dis > tol)
     {
-        // eine reelle Wurzel, zwei complexe Wurzeln
-        std::complex< double > dis_sqrt(std::sqrt(dis));
-        std::complex< double > r_p(yN - dis_sqrt);
-        std::complex< double > r_q(yN + dis_sqrt);
-        std::complex< double > p(sroot< 3 >(std::abs(r_p) / two_a));
-        std::complex< double > q(sroot< 3 >(std::abs(r_q) / two_a));
-
-        if (r_p.real() > 0)
-            p = -p;
-        if (r_q.real() > 0)
-            q = -q;
+        // one real root, two complex conjugate ones
+        const double dis_sqrt = std::sqrt(dis);
+        const double p = sroot< 3 >((-yN + dis_sqrt) / two_a);
+        const double q = sroot< 3 >((-yN - dis_sqrt) / two_a);
+        const std::complex< double > w = std::polar(1., TWOTHIRDS_PI);
 
         roots[0] = xN + p + q;
-        roots[1] =
-          xN + p * std::exp(TWOTHIRDS_PI * j) + q * std::exp(-TWOTHIRDS_PI * j);
+        roots[1] = xN + p * w + q * std::conj(w);
         roots[2] = std::conj(roots[1]);
     }
-    else if (dis.real() < -eps)
+    else if (dis < -tol)
     {
-        // drei reelle Wurzeln
-        std::complex< double > theta =
-          std::acos((-yN / std::sqrt(h_sq)).real()) / 3.;
-        std::complex< double > delta = std::sqrt(delta_sq);
-        std::complex< double > two_d = 2. * delta;
+        // three distinct real roots; here delta_sq > 0. h carries the sign
+        // of a (the root of h_sq does not), the argument of acos is clamped
+        // against round-off
+        const double delta = std::sqrt(delta_sq);
+        const double h = two_a * delta * delta * delta;
+        const double theta = std::acos(std::clamp(-yN / h, -1., 1.)) / 3.;
+        const double two_d = 2. * delta;
 
         roots[0] = xN + two_d * std::cos(theta);
         roots[1] = xN + two_d * std::cos(TWOTHIRDS_PI - theta);
         roots[2] = xN + two_d * std::cos(TWOTHIRDS_PI + theta);
     }
-    else // abs(dis) <= epsilon (==0)
+    else
     {
-        // drei reelle Wurzeln (2 oder drei gleiche)
-        std::complex< double > delta = sroot< 3 >(yN / two_a);
+        // a double root xN + delta and a single one xN - 2 delta, or a
+        // triple root xN (delta = 0)
+        const double delta = sroot< 3 >(yN / two_a);
 
         roots[0] = xN + delta;
         roots[1] = roots[0];
